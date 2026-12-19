@@ -98,3 +98,26 @@ def test_out_of_range_load_uses_default():
         cfg = Config(path)
         assert cfg.work_minutes == 25
         assert cfg.break_minutes == 2
+
+
+def test_camera_disabled_by_default():
+    cfg = Config()
+    assert cfg.camera_enabled is False
+
+
+def test_camera_enabled_roundtrip():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = os.path.join(tmpdir, "config.json")
+        cfg = Config(path)
+        cfg.camera_enabled = True
+        cfg.save()
+        assert Config(path).camera_enabled is True
+
+
+def test_camera_enabled_rejects_non_bool():
+    """JSON 里的 1 / "true" 不是 bool，应被拒绝并回退默认值。"""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = os.path.join(tmpdir, "config.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"camera_enabled": 1}, f)
+        assert Config(path).camera_enabled is False

@@ -261,7 +261,14 @@ class SystemTray(QSystemTrayIcon):
         detect_item = menu.addAction(f"🛡  在位检测: {detect_text}")
         detect_item.setEnabled(False)
 
-        cam_text = "已释放" if self._sleeping else ("运行中" if self._running else "待机")
+        if not self._config.camera_enabled:
+            cam_text = "已关闭"
+        elif self._sleeping:
+            cam_text = "已释放"
+        elif self._running:
+            cam_text = "运行中"
+        else:
+            cam_text = "待机"
         cam_item = menu.addAction(f"📷  摄像头: {cam_text}")
         cam_item.setEnabled(False)
 
@@ -370,4 +377,3 @@ class SystemTray(QSystemTrayIcon):
         self._timer = timer
         self._build_menu()
         self._update_icon()
-

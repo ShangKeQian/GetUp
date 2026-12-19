@@ -164,6 +164,7 @@ class State(Enum):
 DEFAULTS = {
     "work_minutes": 30,          # 连续工作提醒阈值（分钟）
     "break_minutes": 2,          # 休息倒计时时长（分钟）
+    "camera_enabled": False,     # 摄像头监测开关（关闭时仅靠键鼠 + 音频输出）
     "camera_index": 0,           # 摄像头设备索引
     "startup_enabled": False,    # 开机自启
     "sleep_timeout_minutes": 15, # 无人休眠阈值（分钟）

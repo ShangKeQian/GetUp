@@ -54,6 +54,7 @@ class GetUpApp:
         self._ui_cb = _CallbackSignal()
 
         self._config = Config()
+        self._applied = self._config_snapshot()
         self._timer = TimerEngine(
             work_minutes=self._config.work_minutes,
             break_minutes=self._config.break_minutes,
@@ -61,6 +62,7 @@ class GetUpApp:
         self._detector = PresenceDetector(
             camera_index=self._config.camera_index,
             sleep_timeout_minutes=self._config.sleep_timeout_minutes,
+            camera_enabled=self._config.camera_enabled,
         )
 
         self._overlay = OverlayManager(
@@ -136,6 +138,7 @@ class GetUpApp:
                 self._detector = PresenceDetector(
                     camera_index=self._config.camera_index,
                     sleep_timeout_minutes=self._config.sleep_timeout_minutes,
+                    camera_enabled=self._config.camera_enabled,
                 )
                 self._tray.update_paused()
             else:
@@ -268,8 +271,24 @@ class GetUpApp:
             self._update_main_window_status()
         self._ui_cb.post(_show)
 
-    def _restart_detection(self):
-        """设置保存后重启检测。配置可能变更，需重建 timer 和 detector。"""
+    def _config_snapshot(self):
+        """当前生效的检测/计时配置快照（用于判断保存后哪些部分需要重建）。"""
+        cfg = self._config
+        return {
+            "work_minutes": cfg.work_minutes,
+            "break_minutes": cfg.break_minutes,
+            "camera_index": cfg.camera_index,
+            "camera_enabled": cfg.camera_enabled,
+            "sleep_timeout_minutes": cfg.sleep_timeout_minutes,
+        }
+
+    def _restart_detection(self, keep_timer: bool = False):
+        """设置保存后重启检测。
+
+        keep_timer=True 时只重建检测器（camera_index / camera_enabled /
+        sleep_timeout 变更），保留 TimerEngine 与遮罩，工作进度不丢失；
+        默认 False 时全量重建（work/break 时长变更需要新的 timer 与遮罩）。
+        """
         with self._lock:
             was_running = self._running
             old_thread = self._tick_thread
@@ -281,28 +300,31 @@ class GetUpApp:
             # 标记检测器已废弃，新线程不会再使用它
             self._detector = None
 
-        # 断开旧 timer 回调，防止旧 tick 线程在退出前对新 UI 触发遮罩/倒计时
-        for name in ("on_show_overlay", "on_update_countdown", "on_update_work_time",
-                     "on_close_overlay", "on_reset_work_time"):
-            setattr(old_timer, name, None)
+        if not keep_timer:
+            # 断开旧 timer 回调，防止旧 tick 线程在退出前对新 UI 触发遮罩/倒计时
+            for name in ("on_show_overlay", "on_update_countdown", "on_update_work_time",
+                         "on_close_overlay", "on_reset_work_time"):
+                setattr(old_timer, name, None)
 
         with self._lock:
-            # 先关闭遮罩（使用旧 timer 的回调链）
-            self._overlay.destroy_overlay()
-            self._timer = TimerEngine(
-                work_minutes=self._config.work_minutes,
-                break_minutes=self._config.break_minutes,
-            )
-            self._bind_timer_callbacks()
-            self._tray.set_timer(self._timer)
-            self._overlay = OverlayManager(
-                break_minutes=self._config.break_minutes,
-                on_close=self._on_overlay_close,
-            )
+            if not keep_timer:
+                # 先关闭遮罩（使用旧 timer 的回调链）
+                self._overlay.destroy_overlay()
+                self._timer = TimerEngine(
+                    work_minutes=self._config.work_minutes,
+                    break_minutes=self._config.break_minutes,
+                )
+                self._bind_timer_callbacks()
+                self._tray.set_timer(self._timer)
+                self._overlay = OverlayManager(
+                    break_minutes=self._config.break_minutes,
+                    on_close=self._on_overlay_close,
+                )
             # 重建检测器（camera_index、sleep_timeout 可能已变更）
             self._detector = PresenceDetector(
                 camera_index=self._config.camera_index,
                 sleep_timeout_minutes=self._config.sleep_timeout_minutes,
+                camera_enabled=self._config.camera_enabled,
             )
             if was_running:
                 self._running = True
@@ -332,7 +354,14 @@ class GetUpApp:
         self._update_main_window_status()
 
     def _on_settings_saved(self):
-        self._restart_detection()
+        """设置保存后按变更范围最小化重启：未变更则什么都不做。"""
+        current = self._config_snapshot()
+        changed = {k for k, v in current.items() if self._applied.get(k) != v}
+        self._applied = current
+        if not changed:
+            return
+        detection_keys = {"camera_index", "camera_enabled", "sleep_timeout_minutes"}
+        self._restart_detection(keep_timer=changed <= detection_keys)
 
     def _quit(self):
         with self._lock:

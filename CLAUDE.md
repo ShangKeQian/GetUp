@@ -33,8 +33,8 @@ TimerEngine 的回调（on_show_overlay、on_update_work_time 等）在 tick 线
 
 **检测逻辑（detectors/presence.py — PresenceDetector.tick() 三阶段）：**
 
-- Phase 1（锁内）：判定是否需要摄像头检测——键鼠 5 秒内有操作、或 5 秒内摄像头见过人 → 直接用缓存判定，跳过检测
-- Phase 2（锁外）：需要时执行 `camera.check_once()`（打开/读帧可达数百毫秒至数秒，**不持锁**，不阻塞 `wake()`/`is_sleeping()`）
+- Phase 1（锁内）：判定是否需要摄像头检测——键鼠 5 秒内有操作、或 5 秒内摄像头见过人 → 直接用缓存判定，跳过检测；摄像头监测关闭（默认）或处于失败退避期 → 改走音频输出检测
+- Phase 2（锁外）：需要时执行 `camera.check_once()`（打开/读帧可达数百毫秒至数秒，**不持锁**，不阻塞 `wake()`/`is_sleeping()`）或 `is_audio_playing()`（WASAPI 峰值表，亚毫秒）
 - Phase 3（锁内）：应用检测结果、更新在位/休眠状态
 - 摄像头打开失败按 30→60→120s 指数退避（上限 `_BACKOFF_MAX=120`），被占用时不再每 5 秒阻塞一次
 
@@ -67,14 +67,14 @@ TimerEngine 的回调（on_show_overlay、on_update_work_time 等）在 tick 线
 
 **在位检测（detectors/presence.py — PresenceDetector）：**
 
-- 内聚键鼠空闲轮询 + CameraDetector + 5 秒节流 + 休眠超时
+- 内聚键鼠空闲轮询 + 音频输出检测（detectors/audio.py）+ CameraDetector（可开关，默认关）+ 5 秒节流 + 休眠超时
 - `tick() -> bool`：一次检测周期，内部持有 `threading.Lock` 与 `wake()` 互斥
 - 空闲时长由模块级 `get_idle_seconds()` 提供（Win32 `GetLastInputInfo` 轮询，无键盘钩子）；
   无监听器可启停，`close()` 幂等释放摄像头（`_closed` 守卫）
 
 **配置（config.py）：**
 
-- JSON 配置文件（config.json），支持 work_minutes / break_minutes / camera_index / startup_enabled / sleep_timeout_minutes
+- JSON 配置文件（config.json），支持 work_minutes / break_minutes / camera_enabled / camera_index / startup_enabled / sleep_timeout_minutes
 - 范围校验（CONSTRAINTS）：越界值拒绝并打印 stderr 警告，JSON 加载时越界回退默认值
 - startup_enabled 通过 Windows 注册表 HKCU\...\Run 实现开机启动
 - 类型检查时接受 float 类型的整数值（如 `30.0` → `30`）

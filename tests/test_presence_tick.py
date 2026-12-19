@@ -11,16 +11,22 @@ from unittest.mock import MagicMock, patch
 from detectors.presence import PresenceDetector, get_idle_seconds
 
 
-def _make_detector(monkeypatch, idle=0.0):
-    """构造 PresenceDetector，注入 mock 摄像头与固定的键鼠空闲时长。
+def _make_detector(monkeypatch, idle=0.0, camera_enabled=True, audio=False):
+    """构造 PresenceDetector，注入 mock 摄像头、固定的键鼠空闲时长与音频状态。
 
     idle 可传数值或返回数值的可调用对象（后者用于让空闲时长在多次 tick 间变化）。
+    camera_enabled 默认 True，保持既有摄像头行为用例不变；音频检测以 mock 注入，
+    通过 d._audio_mock 可改返回值或断言是否被调用。
     """
     provider = idle if callable(idle) else (lambda: float(idle))
     monkeypatch.setattr("detectors.presence.get_idle_seconds", provider)
+    audio_mock = MagicMock(return_value=audio)
+    monkeypatch.setattr("detectors.presence.is_audio_playing", audio_mock)
     with patch("detectors.presence.CameraDetector"):
-        d = PresenceDetector(camera_index=0, sleep_timeout_minutes=15)
+        d = PresenceDetector(camera_index=0, sleep_timeout_minutes=15,
+                             camera_enabled=camera_enabled)
     d._camera = MagicMock()
+    d._audio_mock = audio_mock
     return d
 
 
@@ -162,3 +168,85 @@ def test_closed_tick_returns_false_without_camera(monkeypatch):
     d._closed = True
     assert d.tick() is False
     d._camera.check_once.assert_not_called()
+
+
+# ── 摄像头监测关闭：只靠键鼠 + 音频输出 ─────────────────────────
+def test_camera_disabled_is_the_constructor_default(monkeypatch):
+    """与 config.DEFAULTS 一致：不传 camera_enabled 时默认关闭摄像头。"""
+    monkeypatch.setattr("detectors.presence.get_idle_seconds", lambda: 100.0)
+    monkeypatch.setattr("detectors.presence.is_audio_playing", lambda: False)
+    with patch("detectors.presence.CameraDetector"):
+        d = PresenceDetector(camera_index=0, sleep_timeout_minutes=15)
+    d._camera = MagicMock()
+    assert d.tick() is False
+    d._camera.check_once.assert_not_called()
+
+
+def test_camera_disabled_by_default_never_checks_camera(monkeypatch):
+    """默认构造（camera_enabled=False）时永不打开摄像头。"""
+    d = _make_detector(monkeypatch, idle=100.0, camera_enabled=False)
+    assert d.tick() is False
+    d._camera.check_once.assert_not_called()
+
+
+def test_audio_activity_marks_present_without_camera(monkeypatch):
+    d = _make_detector(monkeypatch, idle=100.0, camera_enabled=False, audio=True)
+    assert d.tick() is True
+    d._camera.check_once.assert_not_called()
+    d._audio_mock.assert_called_once()
+
+
+def test_audio_silence_marks_absent_without_camera(monkeypatch):
+    d = _make_detector(monkeypatch, idle=100.0, camera_enabled=False, audio=False)
+    assert d.tick() is False
+    d._camera.check_once.assert_not_called()
+
+
+def test_audio_hold_keeps_present_across_silence_gap(monkeypatch):
+    """音频停止后在 _AUDIO_HOLD 秒内仍算有人，超过后才判无人。"""
+    d = _make_detector(monkeypatch, idle=100.0, camera_enabled=False, audio=True)
+    assert d.tick() is True
+
+    d._audio_mock.return_value = False  # 声音停了
+    assert d.tick() is True, "保持期内不应立刻判无人"
+
+    d._last_audio_time = time.monotonic() - (PresenceDetector._AUDIO_HOLD + 1)
+    assert d.tick() is False, "超过保持期后应判无人"
+
+
+def test_recent_input_wins_without_querying_audio(monkeypatch):
+    d = _make_detector(monkeypatch, idle=1.0, camera_enabled=False)
+    assert d.tick() is True
+    d._audio_mock.assert_not_called()
+
+
+# ── 摄像头不可用时音频兜底 ─────────────────────────────────────
+def test_camera_error_falls_back_to_audio(monkeypatch):
+    d = _make_detector(monkeypatch, idle=10.0, audio=True)
+    _force_camera_check(d)
+    d._camera.check_once.return_value = None  # 被占用/故障
+    assert d.tick() is True
+    d._audio_mock.assert_called_once()
+
+
+def test_camera_backoff_period_uses_audio(monkeypatch):
+    """退避期内不再碰摄像头，改由音频判定。"""
+    d = _make_detector(monkeypatch, idle=10.0, audio=True)
+    _force_camera_check(d)
+    d._camera.check_once.return_value = None
+    d.tick()
+    assert d._camera.check_once.call_count == 1
+
+    d.tick()  # 退避期内
+    assert d._camera.check_once.call_count == 1, "退避期内不应再次检测摄像头"
+    assert d._audio_mock.call_count == 2, "退避期内应查询音频"
+    assert d.tick() is True
+
+
+def test_working_camera_does_not_query_audio(monkeypatch):
+    """摄像头正常工作时是唯一权威，不查音频（避免音乐播放时状态抖动）。"""
+    d = _make_detector(monkeypatch, idle=10.0, audio=True)
+    _force_camera_check(d)
+    d._camera.check_once.return_value = False
+    assert d.tick() is False
+    d._audio_mock.assert_not_called()

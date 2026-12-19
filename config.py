@@ -25,6 +25,8 @@ DEFAULTS = {
     "work_minutes": 25,
     "break_minutes": 2,
     "camera_index": 0,
+    # 摄像头监测默认关闭：只靠键鼠输入与音频输出判在位，不占用摄像头、不加载人脸模型
+    "camera_enabled": False,
     "startup_enabled": False,
     "sleep_timeout_minutes": 15,
 }

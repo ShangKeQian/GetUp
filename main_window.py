@@ -5,7 +5,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import Qt, Signal, QTimer as QSingleShotTimer
 from PySide6.QtGui import QPainter, QColor, QPen
-from config import Config, set_startup, VERSION
+from config import Config, DEFAULTS, set_startup, VERSION
 from camera_utils import enumerate_cameras
 from theme import MAIN_WINDOW_STYLE, BG, SURFACE, FG, MUTED, BORDER, ACCENT, ACCENT_DIM, STATUS_MAP, fmt_mmss
 
@@ -114,6 +114,8 @@ class FluentSpinbox(QWidget):
 class FluentToggle(QWidget):
     """Fluent 风格开关（带滑块，绿色主题）"""
 
+    toggled = Signal(bool)
+
     WIDTH = 44
     HEIGHT = 24
     KNOB_R = 9
@@ -136,6 +138,7 @@ class FluentToggle(QWidget):
         if event.button() == Qt.MouseButton.LeftButton:
             self._checked = not self._checked
             self.update()
+            self.toggled.emit(self._checked)
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -235,7 +238,7 @@ class MainWindow(QMainWindow):
         self._on_save = on_save
         self._cameras = []
         self._camera_names = []
-        self._cameras_cached = False
+        self._camera_scanning = False
         self.cameras_scanned.connect(self._on_cameras_scanned)
 
         self.setWindowTitle("GetUp 设置")
@@ -324,6 +327,11 @@ class MainWindow(QMainWindow):
 
         # ── 在位检测 ──
         detect_card = self._create_section("在位检测")
+        self._camera_toggle = FluentToggle(self._config.camera_enabled)
+        self._camera_toggle.toggled.connect(self._apply_camera_toggle)
+        self._add_setting_row(detect_card, "🎥", "#ede9fe", "#8b5cf6",
+                              "摄像头监测", "关闭后仅通过键鼠操作与音频输出判断在位", "",
+                              self._camera_toggle)
         self._camera_combo = QComboBox()
         self._camera_combo.setStyleSheet(f"""
             QComboBox {{
@@ -352,7 +360,7 @@ class MainWindow(QMainWindow):
                 border: 1px solid {BORDER};
             }}
         """)
-        self._camera_combo.addItems(["检测中..."])
+        self._apply_camera_toggle(self._config.camera_enabled, rescan=False)
         self._add_setting_row(detect_card, "📷", "#ede9fe", "#8b5cf6",
                               "摄像头索引", "选择使用的摄像头设备", "", self._camera_combo)
         scroll_layout.addWidget(detect_card)
@@ -382,6 +390,7 @@ class MainWindow(QMainWindow):
         self._reset_btn = QPushButton("恢复默认")
         self._reset_btn.setObjectName("secondary")
         self._reset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._reset_btn.clicked.connect(self._reset_defaults)
         btn_row.addWidget(self._reset_btn)
 
         self._save_btn = QPushButton("保存设置")
@@ -393,9 +402,59 @@ class MainWindow(QMainWindow):
         main_layout.addLayout(btn_row)
 
     def showEvent(self, event):
-        """首次显示时才扫描摄像头，避免应用启动/开机自启时枚举设备抢占检测线程。"""
+        """每次打开设置窗口都重新扫描摄像头（设备可能插拔变化）。"""
         super().showEvent(event)
-        self._cache_cameras()
+        if self._camera_toggle.isChecked():
+            self._cache_cameras()
+
+    def _apply_camera_toggle(self, enabled, rescan=True):
+        """按摄像头监测开关设置下拉框。
+
+        关闭时停用下拉框并跳过设备扫描（枚举会逐个打开摄像头、亮指示灯）；
+        开启时重新枚举设备。
+        """
+        self._camera_combo.clear()
+        self._camera_combo.setEnabled(enabled)
+        if enabled:
+            self._camera_combo.addItem("检测中...")
+            if rescan:
+                self._cache_cameras()
+        else:
+            self._camera_combo.addItem("摄像头监测已关闭")
+
+    def _cache_cameras(self):
+        if self._camera_scanning:
+            return
+        self._camera_scanning = True
+
+        def _scan():
+            cameras = enumerate_cameras(keep_index=self._config.camera_index)
+            names = [c["name"] for c in cameras] or ["未检测到摄像头"]
+            self.cameras_scanned.emit(cameras, names)
+
+        threading.Thread(target=_scan, daemon=True).start()
+
+    def _on_cameras_scanned(self, cameras, names):
+        self._camera_scanning = False
+        if not self._camera_toggle.isChecked():
+            # 扫描期间用户关掉了摄像头监测：丢弃结果，避免下拉框被重新填充
+            return
+        # 清空列表前先记住当前选中项，重新扫描后保持选中，避免跳回第一项
+        selected = self._camera_combo.currentData()
+        self._cameras = cameras
+        self._camera_names = names
+        self._camera_combo.clear()
+        for i, name in enumerate(names):
+            # itemData 存储 camera index，避免重名时无法区分
+            idx = cameras[i]["index"] if i < len(cameras) else -1
+            self._camera_combo.addItem(name, idx)
+            self._camera_combo.setItemData(i, name, Qt.ItemDataRole.ToolTipRole)
+        if selected is None or selected < 0:
+            selected = self._config.camera_index
+        for i, cam in enumerate(cameras):
+            if cam["index"] == selected:
+                self._camera_combo.setCurrentIndex(i)
+                break
 
     def _create_section(self, title):
         card = QFrame()
@@ -454,36 +513,11 @@ class MainWindow(QMainWindow):
         layout.addWidget(row)
         return row
 
-    def _cache_cameras(self):
-        if self._cameras_cached:
-            return
-
-        def _scan():
-            cameras = enumerate_cameras()
-            names = [c["name"] for c in cameras] or ["未检测到摄像头"]
-            self.cameras_scanned.emit(cameras, names)
-
-        threading.Thread(target=_scan, daemon=True).start()
-
-    def _on_cameras_scanned(self, cameras, names):
-        self._cameras = cameras
-        self._camera_names = names
-        self._cameras_cached = True
-        self._camera_combo.clear()
-        for i, name in enumerate(names):
-            # itemData 存储 camera index，避免重名时无法区分
-            idx = cameras[i]["index"] if i < len(cameras) else -1
-            self._camera_combo.addItem(name, idx)
-            self._camera_combo.setItemData(i, name, Qt.ItemDataRole.ToolTipRole)
-        for i, cam in enumerate(cameras):
-            if cam["index"] == self._config.camera_index:
-                self._camera_combo.setCurrentIndex(i)
-                break
-
     def _save(self):
         self._config.work_minutes = self._work_spin.value()
         self._config.break_minutes = self._break_spin.value()
         self._config.sleep_timeout_minutes = self._sleep_spin.value()
+        self._config.camera_enabled = self._camera_toggle.isChecked()
 
         selected = self._camera_combo.currentData()
         if selected is not None and selected >= 0:
@@ -517,6 +551,21 @@ class MainWindow(QMainWindow):
     def _restore_save_btn(self):
         self._save_btn.setText("保存设置")
         self._save_btn.setStyleSheet("")
+
+    def _reset_defaults(self):
+        """恢复默认：控件回填 DEFAULTS 并立即保存生效。
+
+        副作用：若原先开启了开机自启，恢复默认会一并关闭它。
+        """
+        self._work_spin.setValue(DEFAULTS["work_minutes"])
+        self._break_spin.setValue(DEFAULTS["break_minutes"])
+        self._sleep_spin.setValue(DEFAULTS["sleep_timeout_minutes"])
+        self._startup_toggle.setChecked(DEFAULTS["startup_enabled"])
+        self._camera_toggle.setChecked(DEFAULTS["camera_enabled"])
+        self._apply_camera_toggle(DEFAULTS["camera_enabled"])
+        # 下拉框在关闭状态下没有有效数据，camera_index 直接回写配置
+        self._config.camera_index = DEFAULTS["camera_index"]
+        self._save()
 
     def update_status(self, status: str):
         self._status_pill.setText(status)

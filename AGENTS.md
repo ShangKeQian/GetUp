@@ -35,7 +35,7 @@ PKG 归档，弹出标题为 `Error` 的对话框，正文为
 
 - 主线程: PySide6 事件循环 + 所有 UI 更新
 - tick 线程: PresenceDetector.tick() → timer.tick() → UI 投递
-- PresenceDetector 内聚键鼠空闲轮询（Win32 GetLastInputInfo）+ 摄像头检测 + 休眠超时逻辑，位于 `detectors/` 包
+- PresenceDetector 内聚键鼠空闲轮询（Win32 GetLastInputInfo）+ 音频输出检测（WASAPI 峰值表，不采集音频内容）+ 摄像头检测（可开关，默认关）+ 休眠超时逻辑，位于 `detectors/` 包
 - tick 线程回调通过 `_CallbackSignal.post(fn)` 投递到主线程
 - **禁止** `QTimer.singleShot` 从非主线程调用（回调不会执行）
 - 所有 UI 更新必须在 Qt 主线程
@@ -60,7 +60,7 @@ PKG 归档，弹出标题为 `Error` 的对话框，正文为
 
 ## 测试
 
-全部依赖都在 requirements.txt 中，`pytest tests/ -v` 可直接全量跑（当前 95 个测试）。
+全部依赖都在 requirements.txt 中，`pytest tests/ -v` 可直接全量跑（当前 132 个测试）。
 
 UI 测试用 `__new__()` 绕过 `__init__`，手动注入 mock：
 ```python
@@ -128,5 +128,4 @@ For multi-step tasks, state a brief plan:
 2. [Step] → verify: [check]
 3. [Step] → verify: [check]
 Strong success criteria let you loop independently. Weak criteria ("make it work") require constant clarification.
-
 

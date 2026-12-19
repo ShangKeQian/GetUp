@@ -35,3 +35,23 @@ def test_mediapipe_loaded_on_demand_after_init_face_detector():
         "print('mediapipe' in sys.modules)"
     )
     assert _run(code) == "True", "_init_face_detector() 应按需加载 mediapipe"
+
+
+def test_cv2_not_loaded_when_importing_camera_utils_and_main_window():
+    """摄像头监测关闭时不会扫描设备，导入设置窗口模块不应加载 cv2。"""
+    code = (
+        "import sys; import camera_utils, main_window; "
+        "print('cv2' in sys.modules)"
+    )
+    assert _run(code) == "False", (
+        "导入 camera_utils / main_window 时不应加载 cv2，实际已加载"
+    )
+
+
+def test_cv2_loaded_on_demand_by_enumerate_cameras():
+    code = (
+        "import sys; from camera_utils import enumerate_cameras; "
+        "enumerate_cameras(max_index=0); "
+        "print('cv2' in sys.modules)"
+    )
+    assert _run(code) == "True", "enumerate_cameras() 应按需加载 cv2"

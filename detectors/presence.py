@@ -1,10 +1,14 @@
-"""在位检测融合：键鼠空闲轮询 + 摄像头人脸检测 + 休眠超时。
+"""在位检测融合：键鼠空闲轮询 + 音频输出检测 + 摄像头人脸检测（可开关）+ 休眠超时。
 
 空闲时长用 Win32 ``GetLastInputInfo()`` 轮询，而不是全局键鼠监听器：
 GetUp 只需要"最近有无输入"这一个语义，轮询即可覆盖键盘、鼠标移动与点击。
 旧实现用 pynput 安装 ``WH_KEYBOARD_LL`` 全局低级键盘钩子——那是键记录器的
 特征 API，会显著抬高安全软件（Defender / SmartScreen 启发式）的误报面，
 且引入一个可避免的第三方依赖。
+
+摄像头监测默认关闭（``camera_enabled=False``）：此时只靠键鼠输入与
+``detectors.audio.is_audio_playing()``（默认播放设备的混音峰值，不采集音频内容）
+判在位，摄像头硬件与人脸模型都不会被触碰。
 """
 import ctypes
 import sys
@@ -12,6 +16,7 @@ import threading
 import time
 from ctypes import wintypes
 
+from detectors.audio import is_audio_playing
 from detectors.camera import CameraDetector
 
 
@@ -57,17 +62,21 @@ class PresenceDetector:
     _CHECK_INTERVAL = 5
     # 视为"刚刚还在用电脑"的空闲时长上限（秒）
     _INPUT_ACTIVE_WINDOW = 5
+    # 音频"有声音"判定的保持时长（秒）：跨曲目静音间隙，避免托盘状态抖动
+    _AUDIO_HOLD = 10
     # 摄像头打开失败后的退避参数（秒）：30 → 60 → 120 封顶
     _BACKOFF_BASE = 30
     _BACKOFF_MAX = 120
 
-    def __init__(self, camera_index=0, sleep_timeout_minutes=15):
+    def __init__(self, camera_index=0, sleep_timeout_minutes=15, camera_enabled=False):
         self._camera = CameraDetector(camera_index=camera_index)
+        self._camera_enabled = camera_enabled
         self._sleep_timeout_seconds = sleep_timeout_minutes * 60
         self._lock = threading.Lock()
 
         self._last_camera_found_time = time.monotonic()
         self._last_camera_check_time = 0.0
+        self._last_audio_time = 0.0
         self._sleeping = False
         self._idle_start_time = None
         self._is_present = False
@@ -99,26 +108,40 @@ class PresenceDetector:
                 self._is_present = False
                 return False
 
-            camera_idle = now - self._last_camera_found_time
             need_camera = False
+            need_audio = False
             cached_present = False
-            if idle_time < self._INPUT_ACTIVE_WINDOW or camera_idle < self._CHECK_INTERVAL:
+            if idle_time < self._INPUT_ACTIVE_WINDOW or (
+                    self._camera_enabled
+                    and now - self._last_camera_found_time < self._CHECK_INTERVAL):
                 cached_present = True
-            elif (now - self._last_camera_check_time >= self._CHECK_INTERVAL
-                  and now >= self._camera_backoff_until):
+            elif not self._camera_enabled or now < self._camera_backoff_until:
+                # 摄像头关闭或处于失败退避期：改用音频输出作为在位证据
+                need_audio = True
+            elif now - self._last_camera_check_time >= self._CHECK_INTERVAL:
                 self._last_camera_check_time = now
                 need_camera = True
 
         # Phase 2：锁外执行摄像头检测（打开/读帧可达数百毫秒至数秒）
         camera_result = None
+        audio_active = False
         if need_camera:
             camera_result = self._camera.check_once()
+            if camera_result is None:
+                # 摄像头被占用/故障：本次用音频兜底，退避期内同样走音频
+                need_audio = True
+        if need_audio:
+            audio_active = is_audio_playing()
 
         # Phase 3：锁内应用检测结果并更新在位/休眠状态
         with self._lock:
             if self._closed:
                 return False
             now = time.monotonic()
+            if audio_active:
+                self._last_audio_time = now
+            audio_present = now - self._last_audio_time < self._AUDIO_HOLD
+
             if need_camera:
                 if camera_result is True:
                     person_present = True
@@ -131,7 +154,7 @@ class PresenceDetector:
                     self._consecutive_failures = 0
                     self._camera_backoff_until = 0.0
                 else:  # None：摄像头错误/被占用，指数退避避免每 5s 重试阻塞
-                    person_present = False
+                    person_present = audio_present
                     self._consecutive_failures += 1
                     backoff = min(
                         self._BACKOFF_MAX,
@@ -139,7 +162,7 @@ class PresenceDetector:
                     )
                     self._camera_backoff_until = now + backoff
             else:
-                person_present = cached_present
+                person_present = cached_present or audio_present
 
             if person_present:
                 self._idle_start_time = None
