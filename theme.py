@@ -9,7 +9,7 @@ def fmt_mmss(seconds: int) -> str:
 
 # ── 状态 → (显示标签, 颜色) 映射 ─────────────────────────
 STATUS_MAP = {
-    "present": ("有人", "#3b82f6"),
+    "present": ("有人", "#22c55e"),
     "absent": ("无人", "#f59e0b"),
     "paused": ("暂停", "#6366f1"),
     "sleeping": ("休眠", "#6b7280"),
@@ -22,9 +22,9 @@ SURFACE = "#ffffff"
 FG = "#1a1d1b"
 MUTED = "#6b7280"
 BORDER = "#e5e7eb"
-ACCENT = "#3b82f6"
-ACCENT_HOVER = "#2563eb"
-ACCENT_DIM = "#dbeafe"
+ACCENT = "#22c55e"
+ACCENT_HOVER = "#16a34a"
+ACCENT_DIM = "#dcfce7"
 RADIUS = "10px"
 
 # ── 遮罩色板 ────────────────────────────────────────────
@@ -32,9 +32,10 @@ OVL_BG = "#0f172a"
 OVL_SURFACE = "#1e293b"
 OVL_FG = "#f1f5f9"
 OVL_MUTED = "#94a3b8"
-OVL_ACCENT = "#3b82f6"
+OVL_ACCENT = "#22c55e"
 
 # ── 状态色 ──────────────────────────────────────────────
+# 注意：STATUS_PRESENT 仅供托盘图标使用，保持品牌蓝，与主页面/倒计时的绿色主色解耦
 STATUS_PRESENT = "#3b82f6"
 STATUS_ABSENT = "#f59e0b"
 STATUS_PAUSED = "#6366f1"
@@ -88,7 +89,7 @@ QPushButton#accent:hover {{
     background-color: {ACCENT_HOVER};
 }}
 QPushButton#accent:pressed {{
-    background-color: #1d4ed8;
+    background-color: #15803d;
 }}
 QPushButton#accent:disabled {{
     background-color: {BORDER};
