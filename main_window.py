@@ -3,8 +3,8 @@ from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QFrame, QScrollArea, QComboBox, QSpinBox,
 )
-from PySide6.QtCore import Qt, Signal, QTimer as QSingleShotTimer
-from PySide6.QtGui import QPainter, QColor, QPen
+from PySide6.QtCore import Qt, Signal, QTimer as QSingleShotTimer, QEvent
+from PySide6.QtGui import QPainter, QColor, QPen, QFont
 from config import Config, DEFAULTS, set_startup, VERSION
 from camera_utils import enumerate_cameras
 from theme import MAIN_WINDOW_STYLE, BG, SURFACE, FG, MUTED, BORDER, ACCENT, ACCENT_DIM, STATUS_MAP, fmt_mmss
@@ -61,26 +61,29 @@ class FluentSpinbox(QWidget):
         self._spin.setRange(min_val, max_val)
         self._spin.setValue(value)
         self._spin.setSingleStep(step)
-        self._spin.setFixedSize(48, 32)
+        self._spin.setFixedSize(48, 30)
         self._spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
-        self._spin.setStyleSheet(f"""
-            QSpinBox {{
-                background-color: transparent;
-                color: {FG};
-                border-top: 1px solid {BORDER};
-                border-bottom: 1px solid {BORDER};
-                border-left: none;
-                border-right: none;
-                font-size: 14px;
-                font-weight: 600;
-            }}
-            QSpinBox:focus {{
-                border-color: {ACCENT};
-            }}
-        """)
+        self._spin.setFrame(False)
+        # 不可给 QSpinBox 挂任何样式表：Qt 在样式化 QSpinBox 后，无论样式内容如何，
+        # 内部 QLineEdit 都会被挤成 1px，数字被裁成竖线（windows11 样式实测）。
+        # 边框改由外层 QFrame 绘制，字体在代码里设置。
+        spin_font = QFont("Segoe UI")
+        spin_font.setPixelSize(14)
+        spin_font.setBold(True)
+        self._spin.setFont(spin_font)
         self._spin.valueChanged.connect(self._update_buttons)
-        layout.addWidget(self._spin)
+
+        # 上下边框容器：聚焦时高亮为主题色
+        self._field = QFrame()
+        self._field.setFixedSize(48, 32)
+        field_layout = QHBoxLayout(self._field)
+        field_layout.setContentsMargins(0, 0, 0, 0)
+        field_layout.setSpacing(0)
+        field_layout.addWidget(self._spin)
+        self._update_field_border()
+        self._spin.installEventFilter(self)
+        layout.addWidget(self._field)
 
         # 加号按钮
         self._btn_plus = QPushButton("+")
@@ -103,6 +106,17 @@ class FluentSpinbox(QWidget):
         v = self._spin.value()
         self._btn_minus.setEnabled(v > self._min)
         self._btn_plus.setEnabled(v < self._max)
+
+    def _update_field_border(self):
+        color = ACCENT if self._spin.hasFocus() else BORDER
+        self._field.setStyleSheet(
+            f"QFrame {{ border-top: 1px solid {color}; border-bottom: 1px solid {color}; }}"
+        )
+
+    def eventFilter(self, obj, event):
+        if obj is self._spin and event.type() in (QEvent.Type.FocusIn, QEvent.Type.FocusOut):
+            self._update_field_border()
+        return super().eventFilter(obj, event)
 
     def value(self):
         return self._spin.value()
